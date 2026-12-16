@@ -495,10 +495,11 @@ local function runClaude(prompt, outputPath, label, onDone)
     end, {"-c", cmd}):start()
 end
 
--- Slack and Zoom collection ------------------------------------------------
+-- Slack, Zoom and Trainual collection ---------------------------------------
 --
--- Runs Claude headless with read-only Slack and Zoom connector tools to gather
--- the day's business conversations from Slack channels and Zoom meeting notes.
+-- Runs Claude headless with read-only Slack, Zoom and Trainual connector tools
+-- to gather the day's business conversations from Slack channels, Zoom meeting
+-- notes, and Trainual meeting transcripts (including what the user said).
 -- The result is saved to summaries/context/<date>.md and fed into the daily
 -- summary prompt. Any failure is non-fatal: the summary runs without it.
 
@@ -517,6 +518,10 @@ local COMMS_ALLOWED_TOOLS = {
     "mcp__claude_ai_Zoom_for_Claude__get_meeting_assets",
     "mcp__claude_ai_Zoom_for_Claude__my_notes_get_note_content",
     "mcp__claude_ai_Zoom_for_Claude__recordings_list",
+    "mcp__claude_ai_Trainual__fetch_meetings",
+    "mcp__claude_ai_Trainual__fetch_meeting_transcripts",
+    "mcp__claude_ai_Trainual__fetch_meeting_items",
+    "mcp__claude_ai_Trainual__fetch_users",
 }
 
 -- Belt and braces: nothing outside the allow list runs in --print mode, but
@@ -581,7 +586,7 @@ local function collectComms(date, instructions, callback)
         return
     end
 
-    hs.notify.new({title = "Worklog", informativeText = "Collecting Slack and Zoom for " .. date .. "..."}):send()
+    hs.notify.new({title = "Worklog", informativeText = "Collecting Slack, Zoom and Trainual for " .. date .. "..."}):send()
 
     local dir = path:match("(.+)/")
     ensureDir(dir)
@@ -725,13 +730,13 @@ function M.generate(date, onDone)
 
         local commsBlock = ""
         if comms then
-            commsBlock = "## Slack and Zoom\n\n"
-                .. "Business conversations from Slack channels (no direct messages) and Zoom meeting notes for this day, already filtered to work topics.\n"
+            commsBlock = "## Slack, Zoom and Trainual\n\n"
+                .. "Business conversations from Slack channels (no direct messages), Zoom meeting notes, and Trainual meeting transcripts for this day, already filtered to work topics.\n"
                 .. "Use them to add detail to the matching activities. If a source below says UNAVAILABLE, end the summary with a one-line note saying that source was unavailable.\n\n"
                 .. comms
         elseif reason ~= "disabled" then
-            commsBlock = "## Slack and Zoom\n\nSlack and Zoom could not be collected for this day (" .. reason .. "). "
-                .. "End the summary with a one-line note saying Slack and Zoom were unavailable."
+            commsBlock = "## Slack, Zoom and Trainual\n\nSlack, Zoom and Trainual could not be collected for this day (" .. reason .. "). "
+                .. "End the summary with a one-line note saying Slack, Zoom and Trainual were unavailable."
         end
 
         local prompt = loadPrompt("daily", {
@@ -986,7 +991,7 @@ local function runScheduledSummaries(onDone)
     local st = os.date("*t", summaryTime)
 
     -- Weekly and monthly read the daily summaries, so they start only after
-    -- the daily summary (including Slack and Zoom collection) has finished.
+    -- the daily summary (including Slack, Zoom and Trainual collection) has finished.
     local function runRollups()
         -- Weekly: when the summarized day is a Friday
         if st.wday == 6 then
