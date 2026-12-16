@@ -483,6 +483,33 @@ local function ensureDir(dir)
     hs.execute(string.format("mkdir -p '%s'", dir))
 end
 
+-- Summary runs use their own long-lived token from the Keychain (created with
+-- `claude setup-token`) so they never refresh the sign-in shared with the
+-- desktop app and terminal. Concurrent refreshes of that shared sign-in can
+-- revoke it. Without the Keychain item, runs fall back to the shared sign-in.
+-- The token does not load claude.ai connectors, so the Slack, Zoom and
+-- Trainual collection does not use it.
+local TOKEN_PREFIX = "tok=$(/usr/bin/security find-generic-password -s worklog-claude-token -w 2>/dev/null)"
+    .. " && export CLAUDE_CODE_OAUTH_TOKEN=\"$tok\"; unset tok; "
+
+-- Pick the useful line out of a failed CLI run. Shell startup noise (such as
+-- ".zshenv: command not found") is dropped, and a sign-in failure gets a
+-- message that says how to fix it.
+local function failureReason(stdErr, stdOut)
+    local lines = {}
+    for line in ((stdErr or "") .. "\n" .. (stdOut or "")):gmatch("[^\n]+") do
+        if not line:find("%.zshenv:") and not line:find("%.zshrc:") and line:find("%S") then
+            table.insert(lines, line)
+        end
+    end
+    local text = table.concat(lines, " ")
+    if text:find("Failed to authenticate", 1, true) or text:find("Not logged in", 1, true)
+        or text:find("/login", 1, true) then
+        return "Claude CLI is signed out. Run `claude` in Terminal and sign in, then try again."
+    end
+    return text
+end
+
 -- Run a prompt through Claude CLI async, writing result to outputPath.
 -- onDone (optional) is called once the run finishes, whether it succeeded or not.
 local function runClaude(prompt, outputPath, label, onDone)
@@ -498,7 +525,7 @@ local function runClaude(prompt, outputPath, label, onDone)
     -- caffeinate -i keeps the Mac from idle-sleeping mid-run. If it sleeps
     -- anyway (lid closed), the CLI prints an error and still exits 0.
     local cmd = string.format(
-        "cat '%s' | /usr/bin/caffeinate -i '%s' --print 2>&1; rm -f '%s'",
+        TOKEN_PREFIX .. "cat '%s' | /usr/bin/caffeinate -i '%s' --print 2>&1; rm -f '%s'",
         tmpPath, claudePath, tmpPath
     )
 
@@ -518,10 +545,12 @@ local function runClaude(prompt, outputPath, label, onDone)
                 hasActionButton = true,
             }):send()
         else
-            local errMsg = (stdErr ~= "" and stdErr) or (out ~= "" and out) or "Unknown error"
+            local errMsg = failureReason(stdErr, out)
+            if errMsg == "" then errMsg = "exit code " .. tostring(exitCode) end
             hs.notify.new({
                 title = "Worklog",
-                informativeText = label .. " failed: " .. errMsg:sub(1, 100)
+                informativeText = label .. " failed: " .. errMsg:sub(1, 150),
+                withdrawAfter = 0,
             }):send()
         end
         if onDone then onDone() end
@@ -643,7 +672,7 @@ local function collectComms(date, instructions, callback)
             callback(content)
         else
             local reason = exitCode == 142 and ("timed out after " .. timeout .. "s")
-                or ((stdErr ~= "" and stdErr) or out):gsub("%s+", " "):sub(1, 150)
+                or failureReason(stdErr, out):gsub("%s+", " "):sub(1, 150)
             if reason == "" then reason = "exit code " .. tostring(exitCode) end
             -- Keep the details next to the context file for troubleshooting.
             writeFile(path:gsub("%.md$", ".error.txt"), string.format(
@@ -716,9 +745,20 @@ function M.collectComms(date, callback)
     collectComms(date, getInstructions("daily"), callback or function() end)
 end
 
+-- Dates with a summary run in progress, so a second press does not start an
+-- overlapping run for the same day.
+local generating = {}
+
 function M.generate(date, onDone)
     date = date or os.date("%Y-%m-%d")
+    if generating[date] then
+        hs.notify.new({title = "Worklog", informativeText = "Summary for " .. date .. " is already running"}):send()
+        if onDone then onDone() end
+        return
+    end
+    generating[date] = true
     local function finish()
+        generating[date] = nil
         if onDone then onDone() end
     end
     local logPath = getLogPath(date)
@@ -959,6 +999,36 @@ function M.regenerateAllWeekly()
         end
     end
     runStaggered(tasks, 30)
+end
+
+-- Regenerate every daily summary in the week containing date, one at a time,
+-- then the weekly summary from them. Days run in sequence so runs never overlap.
+function M.regenerateWeek(date)
+    local weekDates, weekLabel = getWeekDates(date)
+    local days = {}
+    for _, d in ipairs(weekDates) do
+        if fileExists(getLogPath(d)) and d <= os.date("%Y-%m-%d") then
+            table.insert(days, d)
+        end
+    end
+    if #days == 0 then
+        hs.notify.new({title = "Worklog", informativeText = "No activity logs found for week of " .. weekLabel}):send()
+        return
+    end
+    hs.notify.new({
+        title = "Worklog",
+        informativeText = string.format("Regenerating %d day(s) and the weekly summary for week of %s", #days, weekLabel)
+    }):send()
+    local i = 0
+    local function nextDay()
+        i = i + 1
+        if i > #days then
+            M.generateWeekly(date)
+            return
+        end
+        M.generate(days[i], nextDay)
+    end
+    nextDay()
 end
 
 function M.regenerateAllMonthly()
@@ -1341,13 +1411,22 @@ end
 -- Date picker dialog for generating a summary for a specific date
 local datePickerWebview = nil
 
-function M.showDatePicker()
+-- mode "week" regenerates the dailies and weekly summary for the week
+-- containing the picked date; "weekly" generates only that week's weekly
+-- summary from the existing dailies; otherwise the picked day's summary.
+function M.showDatePicker(mode)
+    local isWeek = mode == "week"
+    local isWeeklyOnly = mode == "weekly"
     if datePickerWebview then
         datePickerWebview:delete()
         datePickerWebview = nil
     end
 
-    local yesterday = os.date("%Y-%m-%d", os.time() - 86400)
+    local defaultDate = os.date("%Y-%m-%d", os.time() - ((isWeek or isWeeklyOnly) and 7 or 1) * 86400)
+    local heading = isWeek and "Regenerate Week Of (dailies, then weekly)"
+        or isWeeklyOnly and "Weekly Summary for Week Of"
+        or "Generate Summary for Date"
+    local buttonLabel = isWeek and "Regenerate" or "Generate"
 
     local html = [[
 <!DOCTYPE html>
@@ -1401,11 +1480,11 @@ function M.showDatePicker()
 </style>
 </head>
 <body>
-    <h2>Generate Summary for Date</h2>
-    <input type="date" id="datepicker" value="]] .. yesterday .. [[" autofocus>
+    <h2>]] .. heading .. [[</h2>
+    <input type="date" id="datepicker" value="]] .. defaultDate .. [[" autofocus>
     <div class="buttons">
         <button onclick="cancel()">Cancel</button>
-        <button class="primary" onclick="submit()">Generate</button>
+        <button class="primary" onclick="submit()">]] .. buttonLabel .. [[</button>
     </div>
     <script>
         function submit() {
@@ -1445,7 +1524,9 @@ function M.showDatePicker()
                 datePickerWebview:delete()
                 datePickerWebview = nil
             end
-            M.generate(date)
+            if isWeek then M.regenerateWeek(date)
+            elseif isWeeklyOnly then M.generateWeekly(date)
+            else M.generate(date) end
         elseif body == "close" then
             if datePickerWebview then
                 datePickerWebview:delete()
@@ -1459,7 +1540,9 @@ function M.showDatePicker()
         hs.webview.windowMasks.titled |
         hs.webview.windowMasks.closable
     )
-    datePickerWebview:windowTitle("Worklog - Generate Summary")
+    datePickerWebview:windowTitle(isWeek and "Worklog - Regenerate Week"
+        or isWeeklyOnly and "Worklog - Weekly Summary"
+        or "Worklog - Generate Summary")
     datePickerWebview:allowTextEntry(true)
     datePickerWebview:level(hs.drawing.windowLevels.floating)
     datePickerWebview:darkMode(true)

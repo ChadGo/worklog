@@ -105,6 +105,8 @@ local function buildMenu()
                 {title = "Today's Summary", fn = function() summary.generate() end},
                 {title = "Summary for Date...", fn = function() summary.showDatePicker() end},
                 {title = "This Week", fn = function() summary.generateWeekly() end},
+                {title = "Weekly Summary for Week Of...", fn = function() summary.showDatePicker("weekly") end},
+                {title = "Regenerate Week Of...", fn = function() summary.showDatePicker("week") end},
                 {title = "This Month", fn = function() summary.generateMonthly() end},
                 {title = "This Year", fn = function() summary.generateYearly() end},
                 {title = "-"},

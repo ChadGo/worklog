@@ -54,6 +54,17 @@ It will:
 
 To remove the Hammerspoon hook and generated config, run `./uninstall.sh`. It asks before touching `logs/` or `summaries/`.
 
+### Separate sign-in token for summaries (recommended)
+
+The desktop app, the terminal CLI, and the summary runs all share one Claude sign-in. When several of them renew it at the same moment, the session can be ended and summaries fail with "OAuth session expired and could not be refreshed". Give the summary runs their own long-lived token instead:
+
+```sh
+claude setup-token
+security add-generic-password -U -a "$USER" -s worklog-claude-token -w
+```
+
+The first command signs in through the browser and prints a token valid for about a year. The second asks for a password: paste the token there. The token is stored in your Keychain, never in the repo. Summary runs read it on each run and fall back to the shared sign-in if it is missing. The Slack, Zoom and Trainual collection still uses the shared sign-in, because the token does not load claude.ai connectors. When the token expires, run both commands again.
+
 ## Usage
 
 ### Hotkeys
@@ -86,6 +97,10 @@ Use this for:
 ### Summaries
 
 **Manual:** Press `Ctrl+Shift+S` or use the menu bar to generate a summary anytime.
+
+**Weekly summary for a past week:** Generate → **Weekly Summary for Week Of...** asks for any date in the week and builds that week's weekly summary from its existing daily summaries.
+
+**Regenerate a week:** Generate → **Regenerate Week Of...** asks for any date in the week, regenerates each day's summary (with Slack, Zoom and Trainual) one at a time, then the weekly summary. It replaces the existing files for that week.
 
 **Automatic:** By default, the previous day's summary is generated at midnight every day. If the Mac is asleep at that time, it runs as soon as the Mac is awake again (weekly and monthly summaries catch up the same way). Configure the time and days in `config.lua`.
 
