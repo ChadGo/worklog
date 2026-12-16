@@ -149,6 +149,7 @@ Available keys and their defaults:
 | `claude_path` | `command -v claude` | Resolved in your login shell at startup if unset |
 | `gh_path` | `command -v gh` | Resolved in your login shell at startup if unset |
 | `comms_enabled` | `true` | Add Slack channel conversations, Zoom meeting notes and Trainual meeting transcripts to daily summaries |
+| `git_author` | `nil` | Whose commits to list in summaries; defaults to each repo's git `user.email` |
 | `comms_timeout` | `300` | Seconds before the Slack, Zoom and Trainual collection gives up |
 
 Hammerspoon runs with a minimal `PATH`, which is why the CLI paths are baked in as absolute paths rather than left as bare commands.

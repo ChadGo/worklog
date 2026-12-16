@@ -23,5 +23,6 @@ return {
     claude_path = nil,     -- path to the claude CLI; defaults to `command -v claude` in your login shell
     gh_path = nil,         -- path to the gh CLI; defaults to `command -v gh` in your login shell
     comms_enabled = true,  -- add Slack channels, Zoom notes and Trainual meeting transcripts to daily summaries
+    git_author = nil,      -- whose commits to list; defaults to each repo's git user.email
     comms_timeout = 300,   -- seconds before the Slack, Zoom and Trainual collection gives up
 }

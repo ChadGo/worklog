@@ -371,19 +371,52 @@ local function aggregateProjectTime(dates)
 end
 
 -- Fetch git commits for the given date from each repo
+local function shellQuote(str)
+    return "'" .. tostring(str):gsub("'", "'\\''") .. "'"
+end
+
+-- The user's own commits for the day, once per repository. Worktrees of the
+-- same repository share one history, so they are grouped by git's common dir;
+-- otherwise `git log --all` would repeat the same commits once per worktree.
+-- Only commits by the repo's user.email (or config.git_author) are listed.
 local function getGitCommits(repos, date)
     if #repos == 0 then return "" end
 
-    local result = ""
+    local groups, order = {}, {}
     for _, repo in ipairs(repos) do
+        local out, ok = hs.execute("git -C " .. shellQuote(repo.path)
+            .. " rev-parse --path-format=absolute --git-common-dir 2>/dev/null")
+        local common = ok and out and out:gsub("%s+$", "") or ""
+        if common ~= "" then
+            if not groups[common] then
+                groups[common] = {path = repo.path, worktrees = {}}
+                table.insert(order, common)
+            end
+            table.insert(groups[common].worktrees, repo.display)
+        end
+    end
+
+    local result = ""
+    for _, common in ipairs(order) do
+        local g = groups[common]
+        local author = config.git_author
+        if not author or author == "" then
+            local out = hs.execute("git -C " .. shellQuote(g.path) .. " config user.email 2>/dev/null")
+            author = out and out:gsub("%s+$", "") or ""
+        end
         local cmd = string.format(
-            "git -C '%s' log --all --since='%s 00:00:00' --until='%s 23:59:59' --format='%%h %%s' 2>/dev/null",
-            repo.path, date, date
+            "git -C %s log --all %s--since='%s 00:00:00' --until='%s 23:59:59' --format='%%h %%s' 2>/dev/null",
+            shellQuote(g.path), author ~= "" and ("--author=" .. shellQuote(author) .. " ") or "", date, date
         )
         local output, status = hs.execute(cmd)
         if status and output and output ~= "" then
-            local repoName = repo.display:match("([^/]+)$") or repo.display
-            result = result .. "### " .. repoName .. " (" .. repo.display .. ")\n"
+            -- ".../trainual/.git" -> "trainual"; a bare repo's own dir otherwise.
+            local root = common:gsub("/%.git/?$", "")
+            local repoName = root:match("([^/]+)/?$") or root
+            result = result .. "### " .. repoName .. "\n"
+            if #g.worktrees > 1 then
+                result = result .. "Worktrees active today: " .. table.concat(g.worktrees, ", ") .. "\n"
+            end
             result = result .. output .. "\n"
         end
     end
@@ -552,10 +585,6 @@ local COMMS_DISALLOWED_TOOLS = {
     "mcp__claude_ai_Zoom_for_Claude__canvas_modify_file_collaborator_role",
     "mcp__claude_ai_Zoom_for_Claude__canvas_remove_file_collaborator",
 }
-
-local function shellQuote(str)
-    return "'" .. tostring(str):gsub("'", "'\\''") .. "'"
-end
 
 -- callback(markdown) on success, callback(nil, reason) otherwise.
 local function collectComms(date, instructions, callback)
